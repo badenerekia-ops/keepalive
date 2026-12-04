@@ -1,0 +1,69 @@
+# ⏰ Keep-alive — cron عام ومجاني للأبد (بدون CAPTCHA، بدون تجديد شهري)
+# يُبقي خدمات Render المجانية حيّة داخل نوافذها فقط، باش ما نحرقش ساعات الـ 750/شهر:
+#   • meta-publisher : نافذة النشر 17:00-21:59 الجزائر (16:00-20:59 UTC) — كل 10 دقائق
+#   • satori         : ساعات التعلّم 07:00-21:57 الجزائر (06:00-20:57 UTC) — كل 10 دقائق
+#                      (الليل ينام → الرسائل الليلية توصل صباحًا، تلغرام يعيد المحاولة 24 ساعة)
+#                      الـ ping يضرب /keepalive الذي يعمل SELECT 1 → يُبقي Supabase نشط أيضًا
+#   • heartbeat      : commit يومي يمنع GitHub من تعطيل الجدول بعد 60 يوم بلا نشاط
+# ملاحظات GitHub: الجدول يشتغل فقط على الريبو العام (المحدود يُخفَّض لتشغيل/يوم) ويُنفَّذ
+# على الـ default branch. الدقائق للريبوهات العامة مجانية بلا حد.
+name: keepalive
+
+on:
+  schedule:
+    - cron: "3,13,23,33,43,53 16-20 * * *"   # meta-publisher (الدقيقة 3 تتجنّب زحام بداية الساعة)
+    - cron: "7,17,27,37,47,57 6-20 * * *"    # satori — ينام ليلاً
+    - cron: "47 5 * * *"                     # heartbeat يومي 05:47 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: write   # للـ heartbeat commit
+
+jobs:
+  ping-meta:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '3,13,23,33,43,53 16-20 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake meta-publisher
+        run: |
+          URL="https://meta-publisher.onrender.com"
+          echo "Ping: $URL"
+          curl -fsS --max-time 120 "$URL/ping" \
+            || curl -fsS --max-time 120 "$URL/" \
+            || { echo "::error::meta-publisher unreachable"; exit 1; }
+
+  ping-satori:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '7,17,27,37,47,57 6-20 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake satori (+ keep Supabase active)
+        run: |
+          URL="${{ vars.SATORI_URL }}"
+          if [ -z "$URL" ]; then
+            echo "ℹ️ SATORI_URL غير معرّف بعد — نتخطّى (عرّفه بعد أول نشر على Render:"
+            echo "   Repo → Settings → Secrets and variables → Actions → Variables → SATORI_URL"
+            echo "   القيمة: https://<اسم-الخدمة>.onrender.com)"
+            exit 0
+          fi
+          echo "Ping: $URL"
+          curl -fsS --max-time 120 "$URL/keepalive" \
+            || curl -fsS --max-time 120 "$URL/" \
+            || { echo "::error::satori unreachable"; exit 1; }
+
+  heartbeat:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 5 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Daily commit (keeps schedule enabled after 60 idle days)
+        run: |
+          date -u +%F > heartbeat.md
+          git config user.name "keepalive-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add heartbeat.md
+          if git diff --cached --quiet; then
+            echo "heartbeat already fresh"
+          else
+            git commit -m "heartbeat: $(date -u +%F)"
+            git push
+          fi
